@@ -1759,9 +1759,9 @@ impl OverlayState {
         }
     }
 
-    /// 任务栏被激活/前台变化（开始菜单、点击任务栏等）时会抬到覆盖窗之上；Z 序巡检
-    /// 直接把覆盖窗重新置顶（只调 z 序）。不先用 `GetWindow`/`EnumWindows` 判断当前次序：
-    /// 任务栏刚被激活的瞬间这些枚举拿不到任务栏窗口，判断会失效。
+    /// 任务栏被激活/前台变化（开始菜单、点击任务栏等）时会抬到覆盖窗之上；不先用
+    /// `GetWindow`/`EnumWindows` 判断当前次序：任务栏刚被激活的瞬间这些枚举拿不到
+    /// 任务栏窗口，判断会失效。由 Z 序巡检重放分层内容后调用。
     fn ensure_above_taskbar(&self) {
         if !self.shown {
             return;
@@ -1879,7 +1879,11 @@ unsafe extern "system" fn overlay_proc(
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == ZORDER_TIMER_ID => {
-                state.ensure_above_taskbar();
+                // 开始菜单/快速设置等系统界面弹出时，任务栏会临时盖住分层覆盖窗，
+                // 仅调 SetWindowPos 无法把已置顶的覆盖窗抬回；重放一次分层内容可恢复。
+                if state.shown && !state.present(state.pos) {
+                    state.hide();
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == DRAG_TIMER_ID => {
