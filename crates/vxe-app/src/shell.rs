@@ -303,6 +303,8 @@ pub struct Shell {
     tray_visible: Cell<bool>,
     /// Last taskbar effect key + visibility pushed to the overlay.
     taskbar_key: RefCell<Option<(TaskbarEffectKey, bool)>>,
+    /// 任务栏覆盖窗芯片悬停时的锚点矩形（屏幕物理像素）；`None` = 贴托盘图标。
+    hover_chip: RefCell<Option<(i32, i32, i32, i32)>>,
     /// Pre-expansion Add window size while an Add-flow test window is open.
     diag_fit_restore: Option<(f64, f64)>,
 }
@@ -325,6 +327,7 @@ impl Shell {
             tray_key: RefCell::new(None),
             tray_visible: Cell::new(true),
             taskbar_key: RefCell::new(None),
+            hover_chip: RefCell::new(None),
             diag_fit_restore: None,
         }
     }
@@ -705,8 +708,41 @@ impl Shell {
         self.open(cx, id, 1, None);
     }
 
-    pub fn open_hover(&mut self, cx: &mut App, rows: usize, tray: (i32, i32, i32, i32)) {
-        self.open_surface(cx, SurfaceId::Tooltip, rows, None, Some(tray));
+    /// 打开（或更新）悬停卡。`anchor` 为触发悬停的托盘图标或任务栏芯片矩形；
+    /// `device` 为 `Some(id)` 时卡片只显示该设备（任务栏芯片悬停），`None` 显示全部。
+    pub fn open_hover(
+        &mut self,
+        cx: &mut App,
+        rows: usize,
+        anchor: (i32, i32, i32, i32),
+        device: Option<&str>,
+    ) {
+        let chip = device.map(|_| anchor);
+        let chip_changed = *self.hover_chip.borrow() != chip;
+        *self.hover_chip.borrow_mut() = chip;
+        let device = device.map(str::to_owned);
+        let device_changed = self.state.update(cx, |app, cx| {
+            if app.hover_device == device {
+                return false;
+            }
+            app.hover_device = device;
+            cx.notify();
+            true
+        });
+        let visible = self.surface_visible(SurfaceId::Tooltip)
+            && !self.state.read(cx).window_is_leaving(SurfaceId::Tooltip);
+        if visible {
+            if chip_changed || device_changed {
+                self.resize_surface(cx, SurfaceId::Tooltip, Some(rows));
+            }
+            return;
+        }
+        self.open_surface(cx, SurfaceId::Tooltip, rows, None, Some(anchor));
+    }
+
+    /// 悬停卡完全关闭后清除芯片锚点（下次托盘悬停回落贴托盘图标）。
+    pub fn clear_hover_anchor(&mut self) {
+        *self.hover_chip.borrow_mut() = None;
     }
 
     pub fn flight(&self, cx: &App, id: SurfaceId, closing: bool) -> Option<crate::fluid::Flight> {
@@ -1632,12 +1668,19 @@ impl Shell {
         let AnchorRule::Tray { gap } = spec.anchor else {
             return None;
         };
-        let anchor = if held {
-            self.tray_rect().or_else(winutil::notification_area_rect)
+        let chip_anchor = if spec.id == SurfaceId::Tooltip {
+            *self.hover_chip.borrow()
         } else {
-            self.tray_anchor_rect()
-                .map(|(r, _, _)| (r.left, r.top, r.right, r.bottom))
-        }?;
+            None
+        };
+        let anchor = if let Some(rect) = chip_anchor {
+            rect
+        } else if held {
+            self.tray_rect().or_else(winutil::notification_area_rect)?
+        } else {
+            let (r, _, _) = self.tray_anchor_rect()?;
+            (r.left, r.top, r.right, r.bottom)
+        };
         let (left, top, right, bottom) = anchor;
         let (cx, cy) = ((left + right) / 2, (top + bottom) / 2);
         let (monitor, work) = winutil::monitor_and_work_area_for_point(cx, cy)?;
